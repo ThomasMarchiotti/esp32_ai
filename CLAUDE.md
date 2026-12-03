@@ -1,0 +1,111 @@
+# esp32-ai — Previsione del meteo di domani su ESP32
+
+Progetto per **imparare** il machine learning e il TinyML: un modello creato da zero,
+addestrato sui dati meteo storici di **Mede (PV)**, che prevede che tempo farà domani
+e alla fine gira su un ESP32 con schermo.
+
+## Regole di collaborazione (IMPORTANTE)
+- **Rispondi sempre in italiano.**
+- **Il codice (Python e C) lo scrive l'utente.** Claude fa da guida passo passo: spiega i concetti,
+  dà esempi su dati diversi, indica i metodi da cercare, controlla il codice e spiega gli errori.
+  Non creare né modificare i file `.py` o `.c` dell'utente.
+- Se l'utente **chiede esplicitamente** il codice di un pezzo, si può darglielo in chat,
+  spiegando riga per riga cosa fa. Poi fagli una domanda per verificare che abbia capito.
+- Procedi **a piccoli pezzi**: un concetto alla volta, con un modo concreto per verificare
+  il risultato ("dovresti vedere `(9830, 14)`").
+- Claude può fare i lavori di supporto: scaricare i dati, creare l'ambiente, le cartelle, questo file.
+- L'utente usa VS Code o vim. Per ora niente Arduino: lo useremo quando l'ESP32 sarà collegato.
+
+## Hardware
+- ESP32, più una scheda ESP32 con schermo (modello da verificare). **Nessun sensore**:
+  i dati attuali verranno scaricati via WiFi dall'API di Open-Meteo.
+
+## Struttura
+```
+esp32-ai/
+├── CLAUDE.md
+├── requirements.txt
+├── data/
+│   ├── meteo_mede_orario.csv       # dati orari grezzi, 2000-01-01 → 2026-11-30
+│   └── dataset_giornaliero.csv     # creato da python/dataset.py
+└── python/
+    ├── esplora.py                  # passo 1 (dell'utente)
+    └── dataset.py                  # passo 2 (dell'utente)
+```
+
+## Configurazione su un altro computer
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python python/dataset.py          # rigenera data/dataset_giornaliero.csv
+```
+Gli script vanno lanciati dalla cartella principale `esp32-ai/`: i percorsi sono relativi, tipo `data/...`.
+
+## Dati
+- **Fonte:** Open-Meteo Historical Weather API (rianalisi ERA5, griglia di circa 10 km). Gratuita, senza chiave.
+- **Mede:** latitudine 45.09678, longitudine 8.73679, circa 97 m di quota.
+- Per riscaricare i dati grezzi:
+  ```bash
+  curl -o data/meteo_mede_orario.csv "https://archive-api.open-meteo.com/v1/archive?latitude=45.09678&longitude=8.73679&start_date=2000-01-01&end_date=2026-11-30&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,pressure_msl,surface_pressure,precipitation,rain,cloud_cover,wind_speed_10m,wind_direction_10m,weather_code&timezone=Europe%2FRome&format=csv"
+  ```
+- Il CSV grezzo ha **3 righe di metadati** prima dell'intestazione: va letto con `skiprows=3`.
+- Nomi brevi delle colonne usati nel codice:
+  `time, temp, umid, rugiada, press, press_suolo, prec, pioggia, nuvole, vento, vento_dir, codice`
+
+## Il problema di machine learning
+**Classificazione:** dati di oggi → categoria del tempo di **domani**.
+
+| Classe | Nome | Regola sul giorno (nell'ordine di `np.select`) |
+|---|---|---|
+| 3 | precipitazioni (pioggia + neve) | `prec_tot >= 1` mm |
+| 0 | sereno | `nuvole_media < 30` |
+| 1 | variabile | `nuvole_media < 60` |
+| 2 | nuvoloso | tutto il resto (default) |
+
+Classi bilanciate: 0 → 2705, 3 → 2644, 1 → 2355, 2 → 2127 giorni.
+La neve è solo il 2% dei giorni: è inclusa nella classe 3. In futuro si potrà dire
+"neve probabile" combinando la classe 3 con una previsione di temperatura bassa.
+
+**Input in `dataset_giornaliero.csv` (12 colonne):**
+`temp_min, temp_max, temp_media, umid_media, rugiada_media, press_media, nuvole_media,
+prec_tot, vento_medio, press_var` (pressione alle 23 meno quella alle 00),
+`giorno_sin, giorno_cos` (stagione codificata su un cerchio, con periodo 365.25).
+In più c'è `categoria`, il tempo di oggi, usabile anch'essa come input.
+
+**Risposta da prevedere:** `domani` = `categoria.shift(-1)`.
+
+**Asticelle da superare:**
+- tirare a caso: circa 25%
+- **"domani come oggi": 43,9%** ← la rete neurale deve fare meglio di così
+
+## Cosa sa già fare l'utente (passi 1–2)
+pandas: `read_csv(skiprows=)`, rinominare colonne, `pd.to_datetime`, `set_index`, `describe`,
+`loc` con date, `max`/`idxmax`, `resample("YE"/"ME"/"D")`, `.agg()` con named aggregation,
+`groupby(index.month)`, colonne calcolate, `np.select`, `shift`, `dropna`, `drop`, `to_csv`,
+il trucco `(a == b).mean()` per calcolare un'accuratezza.
+Errori già incontrati: `shape()` con le parentesi (succede spesso), usare una variabile dentro
+`.agg()` prima che esista, dimenticare le virgolette nei nomi delle colonne.
+
+Risultati dall'esplorazione: massima di 43,1 °C il 27/06/2019, pioggia media di 833 mm all'anno
+(2000–2025), mese più piovoso novembre (115 mm), più secco luglio (44 mm).
+
+## Avanzamento
+- [x] **Passo 1:** esplorare i dati (`python/esplora.py`). Manca solo il grafico facoltativo della temperatura.
+- [x] **Passo 2:** costruire il dataset giornaliero (`python/dataset.py` → `data/dataset_giornaliero.csv`, 9830 righe × 14 colonne)
+- [ ] **Passo 3:** `python/prepara.py`, preparare i dati
+  - dividere **per anni, non a caso**: addestramento 2000–2020, validazione 2021–2023, test 2024–2026
+    (il test si usa solo alla fine)
+  - normalizzare gli input (`(x - media) / deviazione standard`), con media e deviazione
+    calcolate **solo** sull'addestramento. Salvarle: serviranno anche in C sull'ESP32.
+  - eventuale idea: aggiungere i dati di ieri (D-1) come input in più
+- [ ] **Passo 4:** rete neurale **da zero in NumPy** (niente TensorFlow o PyTorch)
+  - prima la regressione softmax (nessuno strato nascosto), poi un MLP piccolo
+    (per esempio 12 → 16 → 4, con ReLU e softmax)
+  - loss: cross-entropy; addestramento con discesa del gradiente e backpropagation scritta a mano
+  - valutare l'accuratezza sulla validazione rispetto al 43,9%, e la matrice di confusione
+- [ ] **Passo 5:** esportare pesi, medie e deviazioni in un file `.h`; scrivere l'inferenza in C
+  sul PC e controllare che dia gli stessi risultati di NumPy
+- [ ] **Passo 6:** ESP32: WiFi → Open-Meteo (dati di oggi) → calcolo degli input → rete → schermo
+  ("Domani: ☁️ nuvoloso 62%"). Facoltativo: quantizzazione int8.
+- [ ] **Idee future:** prevedere anche la temperatura minima e massima di domani (regressione), poi "neve probabile".

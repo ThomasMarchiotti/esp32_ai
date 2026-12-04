@@ -33,7 +33,8 @@ esp32-ai/
 └── python/
     ├── esplora.py                  # passo 1 (dell'utente)
     ├── dataset.py                  # passo 2 (dell'utente)
-    └── prepara.py                  # passo 3 (dell'utente)
+    ├── prepara.py                  # passo 3 (dell'utente)
+    └── softmax.py                  # passo 4a: regressione softmax (dell'utente, codice dato da Claude)
 ```
 
 ## Configurazione su un altro computer
@@ -95,8 +96,17 @@ Errori già incontrati: `shape()` con le parentesi (succede spesso), usare una v
 `.agg()` prima che esista, dimenticare le virgolette nei nomi delle colonne, `df.loc([...])`
 con le tonde, copia e incolla senza cambiare i nomi (stampava `X_val` invece di `X_test`),
 dimenticare di rilanciare lo script dopo una modifica.
+Passo 4a (quasi tutto il codice l'ha chiesto a Claude): `np.load`, slicing `[:5]`,
+`np.random.seed`/`randn`, `np.zeros`, `@` e regola delle forme, broadcasting, `def`/`return`,
+`axis=`/`keepdims=`, indicizzazione con `[np.arange(n), y]` (per leggere e per scrivere),
+one-hot, `.T`, ciclo `for` con `range` e `%`, `argmax(axis=1)`.
 Concetti ancora deboli: pensava che `drop` modificasse la tabella originale (invece
 restituisce una copia). Chiarito il data leakage, ma conviene ripassarlo.
+Non ha risposto (ha detto "non lo so") alle domande su: perché il segno meno in `W - passo * dW`,
+cosa vuol dire la deviazione piccola della pressione. Il gradiente gli è sembrato complicato:
+gli basta l'idea "dW dice da che parte spostare ogni peso". Riprendere i concetti con esempi semplici.
+Quando le cose si fanno difficili chiede subito il codice: va bene darglielo (spiegato riga per riga),
+ma tenere le domande di verifica brevi e facili.
 
 Risultati dall'esplorazione: massima di 43,1 °C il 27/06/2019, pioggia media di 833 mm all'anno
 (2000–2025), mese più piovoso novembre (115 mm), più secco luglio (44 mm).
@@ -116,11 +126,15 @@ Risultati dall'esplorazione: massima di 43,1 °C il 27/06/2019, pioggia media di
     Sarebbe meglio usare il one-hot, con 4 colonne da 0/1.
   - idea per dopo: aggiungere i dati di ieri (D-1) come input in più
 - [ ] **Passo 4:** rete neurale **da zero in NumPy** (niente TensorFlow o PyTorch)
-  - caricare con `np.load('data/preparati.npz')`
-  - prima la regressione softmax (nessuno strato nascosto), poi un MLP piccolo
-    (per esempio 13 → 16 → 4, con ReLU e softmax)
-  - loss: cross-entropy; addestramento con discesa del gradiente e backpropagation scritta a mano
-  - valutare l'accuratezza sulla validazione rispetto al 43,9%, e la matrice di confusione
+  - [x] **4a, regressione softmax** (`python/softmax.py`): W (13, 4) con `randn * 0.01` e seed 0, b zeri,
+    cross-entropy, gradiente `(prob - Y) / n`, passo 0.5, 1001 epoche, addestramento su tutto il train (full batch).
+    Loss da 1,3886 a 1,1937. **Accuratezza: train 46,3%, validazione 47,9%** (batte il 43,9%).
+    Val > train: modello semplice, nessun overfitting, e validazione piccola (1095 giorni).
+  - [ ] **4b, matrice di confusione** sulla validazione ← **SI RIPARTE DA QUI**
+    (dove sbaglia? confonde variabile e nuvoloso? prevede bene la pioggia?)
+  - [ ] **4c, MLP** 13 → 16 → 4 con ReLU e softmax, backpropagation scritta a mano.
+    Controllare che la validazione salga insieme al train (overfitting).
+  - [ ] eventuale: `categoria` in one-hot invece che come numero, dati di ieri (D-1)
 - [ ] **Passo 5:** esportare pesi, medie e deviazioni in un file `.h`; scrivere l'inferenza in C
   sul PC e controllare che dia gli stessi risultati di NumPy
 - [ ] **Passo 6:** ESP32: WiFi → Open-Meteo (dati di oggi) → calcolo degli input → rete → schermo

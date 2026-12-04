@@ -27,10 +27,13 @@ esp32-ai/
 ├── requirements.txt
 ├── data/
 │   ├── meteo_mede_orario.csv       # dati orari grezzi, 2000-01-01 → 2026-11-30
-│   └── dataset_giornaliero.csv     # creato da python/dataset.py
+│   ├── dataset_giornaliero.csv     # creato da python/dataset.py
+│   ├── normalizzazione.csv         # media e dev di ogni input (train), creato da prepara.py
+│   └── preparati.npz               # X_train/y_train/X_val/y_val/X_test/y_test normalizzati
 └── python/
     ├── esplora.py                  # passo 1 (dell'utente)
-    └── dataset.py                  # passo 2 (dell'utente)
+    ├── dataset.py                  # passo 2 (dell'utente)
+    └── prepara.py                  # passo 3 (dell'utente)
 ```
 
 ## Configurazione su un altro computer
@@ -39,6 +42,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python python/dataset.py          # rigenera data/dataset_giornaliero.csv
+python python/prepara.py          # rigenera normalizzazione.csv e preparati.npz
 ```
 Gli script vanno lanciati dalla cartella principale `esp32-ai/`: i percorsi sono relativi, tipo `data/...`.
 
@@ -79,13 +83,20 @@ In più c'è `categoria`, il tempo di oggi, usabile anch'essa come input.
 - tirare a caso: circa 25%
 - **"domani come oggi": 43,9%** ← la rete neurale deve fare meglio di così
 
-## Cosa sa già fare l'utente (passi 1–2)
+## Cosa sa già fare l'utente (passi 1–3)
 pandas: `read_csv(skiprows=)`, rinominare colonne, `pd.to_datetime`, `set_index`, `describe`,
 `loc` con date, `max`/`idxmax`, `resample("YE"/"ME"/"D")`, `.agg()` con named aggregation,
 `groupby(index.month)`, colonne calcolate, `np.select`, `shift`, `dropna`, `drop`, `to_csv`,
 il trucco `(a == b).mean()` per calcolare un'accuratezza.
+Passo 3: `read_csv(index_col=, parse_dates=True)`, `drop(columns=)`, `mean()`/`std()` su tutta la
+tabella, operazioni tra DataFrame e Series (allineate per nome di colonna), `pd.DataFrame({...})`,
+`.to_numpy()`, `np.savez` (questi ultimi tre li ha avuti da Claude, spiegati riga per riga).
 Errori già incontrati: `shape()` con le parentesi (succede spesso), usare una variabile dentro
-`.agg()` prima che esista, dimenticare le virgolette nei nomi delle colonne.
+`.agg()` prima che esista, dimenticare le virgolette nei nomi delle colonne, `df.loc([...])`
+con le tonde, copia e incolla senza cambiare i nomi (stampava `X_val` invece di `X_test`),
+dimenticare di rilanciare lo script dopo una modifica.
+Concetti ancora deboli: pensava che `drop` modificasse la tabella originale (invece
+restituisce una copia). Chiarito il data leakage, ma conviene ripassarlo.
 
 Risultati dall'esplorazione: massima di 43,1 °C il 27/06/2019, pioggia media di 833 mm all'anno
 (2000–2025), mese più piovoso novembre (115 mm), più secco luglio (44 mm).
@@ -93,15 +104,21 @@ Risultati dall'esplorazione: massima di 43,1 °C il 27/06/2019, pioggia media di
 ## Avanzamento
 - [x] **Passo 1:** esplorare i dati (`python/esplora.py`). Manca solo il grafico facoltativo della temperatura.
 - [x] **Passo 2:** costruire il dataset giornaliero (`python/dataset.py` → `data/dataset_giornaliero.csv`, 9830 righe × 14 colonne)
-- [ ] **Passo 3:** `python/prepara.py`, preparare i dati
-  - dividere **per anni, non a caso**: addestramento 2000–2020, validazione 2021–2023, test 2024–2026
-    (il test si usa solo alla fine)
-  - normalizzare gli input (`(x - media) / deviazione standard`), con media e deviazione
-    calcolate **solo** sull'addestramento. Salvarle: serviranno anche in C sull'ESP32.
-  - eventuale idea: aggiungere i dati di ieri (D-1) come input in più
+- [x] **Passo 3:** preparare i dati (`python/prepara.py` → `data/normalizzazione.csv` + `data/preparati.npz`)
+  - divisione per anni: train 2000–2020 (7671 giorni), val 2021–2023 (1095), test 2024–2026 (1064).
+    Il test si usa solo alla fine.
+  - 13 input (le 12 colonne più `categoria`), normalizzati con la media e la dev del train.
+    L'ordine delle colonne in `normalizzazione.csv` è quello che si dovrà usare anche in C.
+  - osservazioni: sulla validazione le temperature normalizzate hanno media tra +0,09 e +0,12
+    (2021–2023 più caldi di circa 0,8 °C) e `vento_medio` ha media +0,34. Il 31/12/2020 è
+    l'unica riga del train con `domani` nella validazione (trascurabile).
+  - da rivedere nel passo 4: `categoria` per ora è normalizzata come un numero (0–3).
+    Sarebbe meglio usare il one-hot, con 4 colonne da 0/1.
+  - idea per dopo: aggiungere i dati di ieri (D-1) come input in più
 - [ ] **Passo 4:** rete neurale **da zero in NumPy** (niente TensorFlow o PyTorch)
+  - caricare con `np.load('data/preparati.npz')`
   - prima la regressione softmax (nessuno strato nascosto), poi un MLP piccolo
-    (per esempio 12 → 16 → 4, con ReLU e softmax)
+    (per esempio 13 → 16 → 4, con ReLU e softmax)
   - loss: cross-entropy; addestramento con discesa del gradiente e backpropagation scritta a mano
   - valutare l'accuratezza sulla validazione rispetto al 43,9%, e la matrice di confusione
 - [ ] **Passo 5:** esportare pesi, medie e deviazioni in un file `.h`; scrivere l'inferenza in C
